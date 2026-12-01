@@ -323,6 +323,7 @@ op_passthrough() {
 }
 
 main() {
+	assert_not_root
 	if (( ${#ARGS[@]} == 0 )); then
 		op_upgrade_full
 		return 0

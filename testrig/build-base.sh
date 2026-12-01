@@ -187,6 +187,8 @@ remote "running the repo's own bin/paruguard-setup --yes (dogfooding)" \
 remote "verifying setup initialized the [aur] repo DB + pacman sync DB" \
 	'test -f /var/lib/repo/aur/aur.db \
 	 && test -f /var/lib/repo/aur/aur.db.tar.zst \
+	 && test -w /var/lib/repo/aur \
+	 && test "$(stat -c %U /var/lib/repo/aur)" = "$(id -un)" \
 	 && dbpath=$(pacman-conf DBPath) \
 	 && test -f "${dbpath%/}/sync/aur.db"' repo-db
 

@@ -191,7 +191,8 @@ build_provision_repo_deps() {
 # download_sources). paruguard-setup also sets this up, but a networked build skips
 # build_provision_sources, so make it certain here for every build.
 build_ensure_srcpool() {
-	local build_user="${SUDO_USER:-$(id -un)}"
+	local build_user
+	build_user=$(invoking_user)
 	run sudo mkdir -p "$AUR_SRCPOOL"
 	run sudo chown "$build_user:$build_user" "$AUR_SRCPOOL"
 }

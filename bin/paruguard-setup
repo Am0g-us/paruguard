@@ -93,6 +93,16 @@ setup_install_deps() {
 
 setup_local_repo() {
 	log "step 2/8: local repo at $AUR_REPO_DIR"
+	# Make the INVOKING user the owner. `chgrp wheel` alone only works when the
+	# admin is in wheel; CachyOS grants sudo via the `sudo` group, so the
+	# writability assertion (and paru's --localrepo fallback) would fail.
+	# Keep group wheel so other admins retain access.
+	local owner
+	owner=$(invoking_user)
+	run sudo mkdir -p "$AUR_REPO_DIR"
+	run sudo chown "$owner:wheel" "$AUR_REPO_DIR"
+	run sudo chmod g+w "$AUR_REPO_DIR"
+
 	if [[ -f "$AUR_REPO_DIR/aur.db.tar.zst" ]]; then
 		# heal missing aliases: pacman fetches <repo>.db from the file:// Server
 		[[ -e "$AUR_REPO_DIR/aur.db" ]] \
@@ -104,9 +114,6 @@ setup_local_repo() {
 		log "  already initialized"
 		return 0
 	fi
-	run sudo mkdir -p "$AUR_REPO_DIR"
-	run sudo chgrp wheel "$AUR_REPO_DIR"
-	run sudo chmod g+w "$AUR_REPO_DIR"
 
 	# Do NOT rely on `repo-add <db>` with no packages: older upstream repo-add
 	# created an empty DB, but current builds (e.g. CachyOS pacman 7.1) print
@@ -150,7 +157,9 @@ setup_chroot() {
 	# Owned by the invoking user (not root): lib/build.sh bind-mounts this into
 	# the chroot copy as builduser's $SRCDEST and writes to it as that
 	# non-root uid — see build_provision_sources()/build_create_builduser().
-	run sudo chown "${SUDO_USER:-$(id -un)}:${SUDO_USER:-$(id -un)}" "$AUR_SRCPOOL"
+	local build_user
+	build_user=$(invoking_user)
+	run sudo chown "$build_user:$build_user" "$AUR_SRCPOOL"
 }
 
 setup_pacman_conf() {
@@ -321,6 +330,7 @@ cmd_uninstall() {
 }
 
 main() {
+	assert_not_root_shell
 	setup_check_platform
 	if (( UNINSTALL )); then
 		cmd_uninstall

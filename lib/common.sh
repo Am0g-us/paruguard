@@ -147,6 +147,14 @@ AUR_REPO_DIR=/var/lib/repo/aur
 AUR_CHROOT_ROOT=/var/lib/aurbuild
 AUR_SRCPOOL=/var/lib/paruguard/srcdest
 
+# invoking_user — the human running paruguard/setup, even when the script was
+# started through sudo. Files the non-root build must write (repo dir, srcdest)
+# are owned by this user; never assume membership in `wheel` (e.g. CachyOS
+# grants sudo via the `sudo` group, so the admin is not in `wheel`).
+invoking_user() {
+	printf '%s\n' "${SUDO_USER:-$(id -un)}"
+}
+
 # aur_repo_init_db DIR — initialize the local [aur] repo's databases: an empty
 # `aur.db.tar.zst` (+ `.files`) and the `aur.db`/`aur.files` aliases pacman
 # fetches from a `file://` Server (it asks for <repo>.db, not the .tar.zst).
@@ -179,6 +187,23 @@ aur_refresh_sync_db() {
 }
 
 # --- runtime assertions (§9.2) — fail closed (I7) ----------------------
+
+# assert_not_root — hardened install/upgrade must run as the invoking user:
+# makechrootpkg derives makepkg_user from SUDO_USER/$USER and refuses to run
+# makepkg as root. Privileged steps use sudo individually.
+assert_not_root() {
+	(( EUID != 0 )) \
+		|| die "do not run paruguard as root — run it as your normal user; paruguard uses sudo for the privileged steps"
+}
+
+# assert_not_root_shell — paruguard-setup may run via sudo (SUDO_USER names the
+# human who should own the repo dir and srcdest), but not from a root shell:
+# with no SUDO_USER those paths would end up root-owned and the non-root build
+# could not write them.
+assert_not_root_shell() {
+	(( EUID != 0 )) || [[ -n "${SUDO_USER:-}" ]] \
+		|| die "do not run paruguard-setup from a root shell — run it as your normal user (it uses sudo when needed)"
+}
 
 # assert_tools TOOL... — every named tool must be on PATH or paruguard aborts.
 assert_tools() {

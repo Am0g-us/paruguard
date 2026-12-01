@@ -109,8 +109,10 @@ the critical ones at runtime and **fail closed** (I7) if missing.
 → ships in the **`bpf`** package; `paruguard-setup` installs it (needed for the IOC check).
 
 ### 3.2 Build infrastructure (reuse — do not recreate)
-- Local repo: `/var/lib/repo/aur/` — `aur.db` (+ `.files`), group `wheel`, `g+w`,
-  `SigLevel = Optional TrustAll`. The `aur.db`/`aur.files` names are **symlinks** to
+- Local repo: `/var/lib/repo/aur/` — `aur.db` (+ `.files`), **owned by the invoking
+  user**, group `wheel`, `g+w`, `SigLevel = Optional TrustAll`. The admin need not be in
+  `wheel` (e.g. CachyOS grants sudo via the `sudo` group); group `wheel` is kept for
+  other admins. The `aur.db`/`aur.files` names are **symlinks** to
   `aur.db.tar.zst`/`aur.files.tar.zst`; pacman fetches `<repo>.db` (not the `.tar.zst`)
   from a `file://` Server, so the aliases must exist even when the DB is empty. Built
   `.pkg.tar.zst` land here.
@@ -456,7 +458,8 @@ fresh Arch machine `paruguard`-ready. Steps:
    helper exists (paru). `ks-aur-scanner` is itself from the AUR — bootstrap it with plain
    paru **once** (or `makepkg -si` from a hand-reviewed clone). Verify `runsc` only if
    `--sandbox=gvisor` is intended (Phase 2).
-2. **Local repo:** create `/var/lib/repo/aur`, `chgrp wheel`, `chmod g+w`, and initialize
+2. **Local repo:** create `/var/lib/repo/aur`, `chown "$(invoking_user):wheel"` and
+   `chmod g+w` (so the invoking user can write even when not in `wheel`), and initialize
    an empty repo DB explicitly: `bsdtar -acf .../aur.db.tar.zst -T /dev/null` (and
    `.files`), then symlink `aur.db`/`aur.files` to them. Do **not** rely on
    `repo-add <db>` with no packages: older upstream repo-add created an empty DB, but
@@ -464,7 +467,8 @@ fresh Arch machine `paruguard`-ready. Steps:
    and exit 0 without creating anything. Idempotent: keep an existing DB and heal a
    missing alias.
 3. **Chroot:** `mkarchroot /var/lib/aurbuild/root base-devel` if absent. Detect btrfs (the
-   chroot uses subvolume snapshots there). Create `/var/lib/paruguard/srcdest`.
+   chroot uses subvolume snapshots there). Create `/var/lib/paruguard/srcdest`, owned by
+   the invoking user (the non-root build writes sources there).
 4. **pacman.conf:** append the `[aur]` block (§3.2) **only if not already present**
    (grep-guard). Never duplicate. Then refresh **only** the `[aur]` sync DB by copying
    `aur.db` into pacman's sync dir — never `pacman -Sy` (it would also refresh the
@@ -508,8 +512,11 @@ annotated default. Keys:
 ### 9.2 Runtime assertions
 On start, `paruguard` verifies: `command paru`, `pacman`, `makechrootpkg`, `arch-nspawn`,
 `repo-add`, `aur-scan`, `jq`, `curl`, `git`, `bsdtar`, `unshare` exist; `/var/lib/repo/aur`
-and `/var/lib/aurbuild/root` exist and are writable/usable; `[aur]` is configured. Missing
-anything → point at `paruguard-setup` and **fail closed** (I7).
+(including `aur.db`) and `/var/lib/aurbuild/root` exist and are writable/usable; `[aur]` is
+configured. Missing anything → point at `paruguard-setup` and **fail closed** (I7). It also
+refuses to run as root: `makechrootpkg` derives `makepkg_user` from `$SUDO_USER`/`$USER` and
+will not run `makepkg` as root. `paruguard-setup` accepts `sudo paruguard-setup` (uses
+`SUDO_USER` for ownership) but refuses a root shell, where `SUDO_USER` is unset.
 
 ### 9.3 `share/known-bad-packages.txt`
 Seed with the confirmed Wave-2 names (see the file in this repo) plus a comment that it is

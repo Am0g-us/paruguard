@@ -4,7 +4,7 @@
 # tests/run.sh — acceptance tests for PLAN.md §11.
 #
 # Two tiers:
-#   fast (default) — tests 1, 2, 3, 8, 10-15. Pure functions / read-only checks,
+#   fast (default) — tests 1, 2, 3, 8, 10-17. Pure functions / read-only checks,
 #                     no sudo, no chroot builds, no package installs. Safe to
 #                     run anytime, including on the machine paruguard manages.
 #   live (--live)   — tests 4, 5, 6, 7, 9. Exercise the REAL chroot build,
@@ -356,7 +356,7 @@ test_15_aur_refresh_sync_db() {
 		AUR_REPO_DIR="$tmp/repo"
 		aur_repo_init_db "$AUR_REPO_DIR" || exit 1
 		pacman-conf() { printf '%s\n' "$tmp/db"; }
-		# shellcheck disable=SC2317 # invoked indirectly via run sudo
+		# shellcheck disable=SC2317,SC2329 # invoked indirectly via run sudo
 		sudo() { "$@"; }
 		aur_refresh_sync_db || exit 1
 		[[ -f "$tmp/db/sync/aur.db" ]] || { echo "sync/aur.db missing"; exit 1; }
@@ -365,6 +365,50 @@ test_15_aur_refresh_sync_db() {
 	) >/tmp/paruguard-test-15.out 2>&1 || { rc=1; detail=$(tail -1 /tmp/paruguard-test-15.out); }
 	rm -rf "$tmp"
 	report "15 aur-sync-db-refresh" "$rc" "$detail"
+}
+
+# --- test 16: repo owner is the invoking user, even without wheel ---------
+test_16_invoking_user() {
+	local got rc=0 detail=""
+	got=$(SUDO_USER=alice invoking_user 2>/dev/null) \
+		|| { rc=1; detail="invoking_user failed"; }
+	[[ "$got" == alice ]] || { rc=1; detail="SUDO_USER not honored (got '$got')"; }
+	# shellcheck disable=SC2016 # $1 expands in the child shell
+	got=$(env -u SUDO_USER bash -c 'source "$1"; invoking_user' _ "$REPO_ROOT/lib/common.sh" 2>/dev/null) \
+		|| { rc=1; detail="fallback failed"; }
+	[[ "$got" == "$(id -un)" ]] || { rc=1; detail="fallback is not the current user (got '$got')"; }
+	report "16 invoking-user" "$rc" "$detail"
+}
+
+# --- test 17: refuse root (makepkg must run as a non-root user) ------------
+test_17_refuses_root() {
+	if ! command -v fakeroot >/dev/null 2>&1; then
+		skip "17 refuses-root" "fakeroot not installed"
+		return
+	fi
+	local out rc=0 detail=""
+	# shellcheck disable=SC2016 # $1 expands in the child shell
+	out=$(env -u SUDO_USER fakeroot bash -c 'source "$1"; assert_not_root' \
+		_ "$REPO_ROOT/lib/common.sh" 2>&1) || rc=$?
+	if (( rc == 0 )) || ! grep -qi 'as root' <<<"$out"; then
+		report "17 refuses-root" 1 "EUID 0 was not refused: $(tail -1 <<<"$out")"
+		return
+	fi
+	# a root shell must be refused too, but `sudo paruguard-setup` (SUDO_USER set) is fine
+	# shellcheck disable=SC2016 # $1 expands in the child shell
+	out=$(env -u SUDO_USER fakeroot bash -c 'source "$1"; assert_not_root_shell' \
+		_ "$REPO_ROOT/lib/common.sh" 2>&1) || rc=$?
+	if (( rc == 0 )) || ! grep -qi 'root shell' <<<"$out"; then
+		report "17 refuses-root" 1 "root-shell setup was not refused: $(tail -1 <<<"$out")"
+		return
+	fi
+	# shellcheck disable=SC2016 # $1 expands in the child shell
+	if ! SUDO_USER=alice fakeroot bash -c 'source "$1"; assert_not_root_shell' \
+		_ "$REPO_ROOT/lib/common.sh" >/dev/null 2>&1; then
+		report "17 refuses-root" 1 "sudo paruguard-setup (SUDO_USER set) was refused"
+		return
+	fi
+	report "17 refuses-root" 0
 }
 
 # --- live tests (§11 tests 4,5,6,7,9) -------------------------------------
@@ -459,7 +503,11 @@ test_9_idempotent_setup() {
 
 	# the local repo DB and pacman's [aur] sync DB must exist after setup
 	# shellcheck disable=SC2031 # test_15's subshell assignment is isolated
-	[[ -f "$AUR_REPO_DIR/aur.db" ]] || { rc=1; detail+=" repo DB missing"; }
+	local repo_dir="$AUR_REPO_DIR"
+	[[ -f "$repo_dir/aur.db" ]] || { rc=1; detail+=" repo DB missing"; }
+	[[ -w "$repo_dir" ]] || { rc=1; detail+=" repo dir not writable by user"; }
+	[[ "$(stat -c '%U' "$repo_dir")" == "$(id -un)" ]] \
+		|| { rc=1; detail+=" repo dir owner is not $(id -un)"; }
 	local dbpath syncdb
 	dbpath=$(pacman-conf DBPath 2>/dev/null) || dbpath=/var/lib/pacman/
 	syncdb="${dbpath%/}/sync/aur.db"
@@ -484,6 +532,8 @@ test_12_clone_sync
 test_13_cleanup_prune
 test_14_aur_repo_init_db
 test_15_aur_refresh_sync_db
+test_16_invoking_user
+test_17_refuses_root
 
 if (( LIVE )); then
 	echo
