@@ -147,6 +147,37 @@ AUR_REPO_DIR=/var/lib/repo/aur
 AUR_CHROOT_ROOT=/var/lib/aurbuild
 AUR_SRCPOOL=/var/lib/paruguard/srcdest
 
+# aur_repo_init_db DIR — initialize the local [aur] repo's databases: an empty
+# `aur.db.tar.zst` (+ `.files`) and the `aur.db`/`aur.files` aliases pacman
+# fetches from a `file://` Server (it asks for <repo>.db, not the .tar.zst).
+# We cannot delegate this to `repo-add <db>` with no packages: older upstream
+# repo-add created an empty DB, but current builds (e.g. CachyOS pacman 7.1)
+# print "No changes made to package database." and exit 0 without creating
+# anything. An empty zstd tar is a valid pacman repo DB; repo-add fills it in
+# on the first build. Idempotent: keep an existing DB, (re)point the aliases.
+aur_repo_init_db() {
+	local dir="$1"
+	[[ -d "$dir" ]] || return 1
+	[[ -f "$dir/aur.db.tar.zst" ]] \
+		|| bsdtar -acf "$dir/aur.db.tar.zst" -T /dev/null || return 1
+	[[ -f "$dir/aur.files.tar.zst" ]] \
+		|| bsdtar -acf "$dir/aur.files.tar.zst" -T /dev/null || return 1
+	ln -sfn aur.db.tar.zst "$dir/aur.db" || return 1
+	ln -sfn aur.files.tar.zst "$dir/aur.files" || return 1
+}
+
+# aur_refresh_sync_db — copy ONLY the local [aur] repo DB into pacman's sync
+# dir, so pacman sees a just-built package without `pacman -Sy` (which would
+# also refresh the official mirrors and can leave the sync DBs ahead of the
+# installed system — a partial-upgrade footgun). Exactly what -Sy does for a
+# file:// repo, minus the official refresh. Also used by the build path.
+aur_refresh_sync_db() {
+	local dbpath syncdb
+	dbpath=$(pacman-conf DBPath 2>/dev/null) || dbpath=/var/lib/pacman/
+	syncdb="${dbpath%/}/sync/aur.db"
+	run sudo install -Dm644 "$AUR_REPO_DIR/aur.db" "$syncdb"
+}
+
 # --- runtime assertions (§9.2) — fail closed (I7) ----------------------
 
 # assert_tools TOOL... — every named tool must be on PATH or paruguard aborts.
@@ -168,6 +199,8 @@ assert_environment() {
 
 	[[ -d "$AUR_REPO_DIR" && -w "$AUR_REPO_DIR" ]] \
 		|| die "$AUR_REPO_DIR missing or not writable — run 'paruguard-setup'"
+	[[ -f "$AUR_REPO_DIR/aur.db" ]] \
+		|| die "$AUR_REPO_DIR/aur.db missing — run 'paruguard-setup'"
 	[[ -d "$AUR_CHROOT_ROOT/root" ]] \
 		|| die "$AUR_CHROOT_ROOT/root missing — run 'paruguard-setup'"
 

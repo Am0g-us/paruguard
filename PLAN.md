@@ -110,7 +110,10 @@ the critical ones at runtime and **fail closed** (I7) if missing.
 
 ### 3.2 Build infrastructure (reuse — do not recreate)
 - Local repo: `/var/lib/repo/aur/` — `aur.db` (+ `.files`), group `wheel`, `g+w`,
-  `SigLevel = Optional TrustAll`. Built `.pkg.tar.zst` land here.
+  `SigLevel = Optional TrustAll`. The `aur.db`/`aur.files` names are **symlinks** to
+  `aur.db.tar.zst`/`aur.files.tar.zst`; pacman fetches `<repo>.db` (not the `.tar.zst`)
+  from a `file://` Server, so the aliases must exist even when the DB is empty. Built
+  `.pkg.tar.zst` land here.
 - Chroot: `/var/lib/aurbuild/` with pristine `root/` and per-user working copies.
 - `pacman.conf` tail:
   ```ini
@@ -453,12 +456,19 @@ fresh Arch machine `paruguard`-ready. Steps:
    helper exists (paru). `ks-aur-scanner` is itself from the AUR — bootstrap it with plain
    paru **once** (or `makepkg -si` from a hand-reviewed clone). Verify `runsc` only if
    `--sandbox=gvisor` is intended (Phase 2).
-2. **Local repo:** create `/var/lib/repo/aur`, `chgrp wheel`, `chmod g+w`, and initialize:
-   `repo-add /var/lib/repo/aur/aur.db.tar.zst` (idempotent if it already exists).
+2. **Local repo:** create `/var/lib/repo/aur`, `chgrp wheel`, `chmod g+w`, and initialize
+   an empty repo DB explicitly: `bsdtar -acf .../aur.db.tar.zst -T /dev/null` (and
+   `.files`), then symlink `aur.db`/`aur.files` to them. Do **not** rely on
+   `repo-add <db>` with no packages: older upstream repo-add created an empty DB, but
+   current builds (e.g. CachyOS pacman 7.1) print "No changes made to package database."
+   and exit 0 without creating anything. Idempotent: keep an existing DB and heal a
+   missing alias.
 3. **Chroot:** `mkarchroot /var/lib/aurbuild/root base-devel` if absent. Detect btrfs (the
    chroot uses subvolume snapshots there). Create `/var/lib/paruguard/srcdest`.
 4. **pacman.conf:** append the `[aur]` block (§3.2) **only if not already present**
-   (grep-guard). Never duplicate.
+   (grep-guard). Never duplicate. Then refresh **only** the `[aur]` sync DB by copying
+   `aur.db` into pacman's sync dir — never `pacman -Sy` (it would also refresh the
+   official mirrors, a partial-upgrade footgun).
 5. **paru.conf:** write a single clean `[options]` block with `LocalRepo = aur` and
    `Chroot = /var/lib/aurbuild` (de-duplicate if the file already has repeated headers).
 6. **Scanner integration:** detect the non-gating zsh integration (§3.8) and offer to set
@@ -549,9 +559,13 @@ scan` on directories (no live AUR needed for most). Each must pass:
    repo dep's scriptlet **runs**, AUR pkg's does **not**.
 8. **Passthrough.** `paruguard -Q`, `-Ss`, `-R`, `-Si`, `-G` behave exactly like `paru`.
 9. **Idempotent setup.** `paruguard-setup` run twice makes no second change; `[aur]`/paru.conf
-   never duplicated; `paruguard doctor` all-OK afterward.
+   never duplicated; the local `aur.db` and pacman's `[aur]` sync DB exist; `paruguard
+   doctor` all-OK afterward.
 10. **Fail-closed.** Remove `aur-scan` from PATH ⇒ paruguard refuses to install (I7), does not
     silently skip the scan.
+14. **Local repo DB init (regression).** From an empty `/var/lib/repo/aur`, setup creates a
+    valid empty `aur.db.tar.zst`/`.files` plus the `aur.db`/`aur.files` aliases (it must not
+    rely on `repo-add` with no packages) and refreshes only `/var/lib/pacman/sync/aur.db`.
 
 ---
 
